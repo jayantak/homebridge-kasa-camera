@@ -20,15 +20,21 @@ interface SessionInfo {
 }
 
 export function buildDirectStreamUrl(camera: { ip: string; kasaEmail: string; kasaPassword: string }): string {
-  const encodedEmail = encodeURIComponent(camera.kasaEmail);
-  const encodedPassword = encodeURIComponent(camera.kasaPassword);
-  return `https://${encodedEmail}:${encodedPassword}@${camera.ip}:19443/https/stream/mixed?video=h264`;
+  return `https://${camera.ip}:19443/https/stream/mixed?video=h264&audio=g711&resolution=hd`;
+}
+
+export function buildKasaAuthHeader(camera: { kasaEmail: string; kasaPassword: string }): string {
+  const encodedPassword = Buffer.from(camera.kasaPassword, 'utf8').toString('base64');
+  const authToken = Buffer.from(`${camera.kasaEmail}:${encodedPassword}`, 'utf8').toString('base64');
+  return `Authorization: Basic ${authToken}\r\n`;
 }
 
 export class KasaCameraStreamDelegate implements CameraStreamingDelegate {
   private ffmpegProcesses: Map<string, ChildProcess> = new Map();
   private pendingSessions: Map<string, SessionInfo> = new Map();
   private readonly streamUrl: string;
+  private readonly authHeader: string;
+  private readonly authToken: string;
 
   constructor(
     private readonly hap: HAP,
@@ -37,12 +43,18 @@ export class KasaCameraStreamDelegate implements CameraStreamingDelegate {
     camera: { ip: string; kasaEmail: string; kasaPassword: string },
   ) {
     this.streamUrl = buildDirectStreamUrl(camera);
+    // Kasa streamd expects the account password base64-encoded inside Basic auth.
+    this.authHeader = buildKasaAuthHeader(camera);
+    this.authToken = this.authHeader.slice('Authorization: Basic '.length).trim();
   }
 
   handleSnapshotRequest(request: SnapshotRequest, callback: SnapshotRequestCallback): void {
     const args = [
       '-tls_verify', '0',
+      '-headers', this.authHeader,
       '-f', 'h264',
+      '-probesize', '32768',
+      '-analyzeduration', '500000',
       '-i', this.streamUrl,
       '-frames:v', '1',
       '-f', 'image2',
@@ -58,7 +70,7 @@ export class KasaCameraStreamDelegate implements CameraStreamingDelegate {
 
     ffmpeg.stdout.on('data', (chunk: Buffer) => chunks.push(chunk));
     ffmpeg.stderr.on('data', (data: Buffer) => {
-      this.log.debug('[ffmpeg snapshot]', data.toString().trim());
+      this.log.debug('[ffmpeg snapshot]', data.toString().replaceAll(this.authToken, '[REDACTED]').trim());
     });
 
     ffmpeg.on('close', (code) => {
@@ -143,7 +155,10 @@ export class KasaCameraStreamDelegate implements CameraStreamingDelegate {
 
     const args = [
       '-tls_verify', '0',
+      '-headers', this.authHeader,
       '-f', 'h264',
+      '-probesize', '32768',
+      '-analyzeduration', '500000',
       '-fflags', '+genpts+nobuffer',
       '-flags', 'low_delay',
       '-i', this.streamUrl,
@@ -169,12 +184,13 @@ export class KasaCameraStreamDelegate implements CameraStreamingDelegate {
     ];
 
     this.log.info('Starting stream for', this.cameraName);
-    this.log.debug('ffmpeg args:', args.map(a => a.startsWith('https://') ? 'https://***@***' : a).join(' '));
+    // Do not log FFmpeg arguments: they contain authentication and SRTP key material.
+    this.log.debug('Starting FFmpeg with authenticated Kasa stream');
 
     const ffmpeg = spawn('ffmpeg', args, { env: process.env });
 
     ffmpeg.stderr.on('data', (data: Buffer) => {
-      this.log.debug('[ffmpeg stream]', data.toString().trim());
+      this.log.debug('[ffmpeg stream]', data.toString().replaceAll(this.authToken, '[REDACTED]').trim());
     });
 
     ffmpeg.on('error', (err) => {

@@ -1,35 +1,38 @@
 import { describe, it, expect } from 'vitest';
-import { buildDirectStreamUrl } from '../src/streamDelegate.js';
+import { buildDirectStreamUrl, buildKasaAuthHeader } from '../src/streamDelegate.js';
 
 describe('buildDirectStreamUrl', () => {
-  it('builds HTTPS URL with credentials and video-only query param', () => {
+  it('builds the Kasa mixed-stream URL with video, audio and resolution parameters', () => {
     const url = buildDirectStreamUrl({
       ip: '10.0.0.16',
       kasaEmail: 'user@example.com',
       kasaPassword: 'mypassword',
     });
     expect(url).toBe(
-      'https://user%40example.com:mypassword@10.0.0.16:19443/https/stream/mixed?video=h264',
+      'https://10.0.0.16:19443/https/stream/mixed?video=h264&audio=g711&resolution=hd',
     );
   });
 
-  it('encodes special characters in password', () => {
+  it('does not expose account credentials in the URL', () => {
     const url = buildDirectStreamUrl({
       ip: '10.0.0.16',
+      kasaEmail: 'user+tag@example.com',
+      kasaPassword: 'p@ss:word/123',
+    });
+    expect(url).not.toContain('user');
+    expect(url).not.toContain('p@ss');
+    expect(url).not.toContain('@');
+  });
+});
+
+describe('buildKasaAuthHeader', () => {
+  it('base64-encodes the password before constructing Basic authentication', () => {
+    const header = buildKasaAuthHeader({
       kasaEmail: 'user@example.com',
       kasaPassword: 'p@ss:word/123',
     });
-    expect(url).toBe(
-      'https://user%40example.com:p%40ss%3Aword%2F123@10.0.0.16:19443/https/stream/mixed?video=h264',
-    );
-  });
-
-  it('encodes special characters in email local part', () => {
-    const url = buildDirectStreamUrl({
-      ip: '192.168.1.1',
-      kasaEmail: 'user+tag@gmail.com',
-      kasaPassword: 'pass',
-    });
-    expect(url).toContain('user%2Btag%40gmail.com:pass@');
+    const encodedPassword = Buffer.from('p@ss:word/123', 'utf8').toString('base64');
+    const expectedToken = Buffer.from(`user@example.com:${encodedPassword}`, 'utf8').toString('base64');
+    expect(header).toBe(`Authorization: Basic ${expectedToken}\r\n`);
   });
 });
